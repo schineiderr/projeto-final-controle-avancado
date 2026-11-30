@@ -1,0 +1,812 @@
+% ============================================================================
+% Relatório do Trabalho Final - Introdução ao Controle Ótimo e Robusto
+% Suspensão ativa: LQR e LQG (filtro de Kalman) discretos
+% Compilar:  latexmk -pdf main.tex
+% ============================================================================
+
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[brazilian]{babel}
+\usepackage{newtxtext,newtxmath}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{../output/}}
+
+% Float placement: let figures and tables share pages with text (a page with only
+% floats is created only when it is nearly full).
+\renewcommand{\topfraction}{0.85}
+\renewcommand{\bottomfraction}{0.6}
+\renewcommand{\textfraction}{0.1}
+\renewcommand{\floatpagefraction}{0.8}
+
+% List bullet from the math font: the default text bullet needs a font (TS1) that
+% MiKTeX fails to generate on this machine.
+\renewcommand{\labelitemi}{$\bullet$}
+
+% Citations: (Aula X, p. Y) and (Projeto, p. Y), where Y is the PAGE of the PDF. Each one
+% links to its reference. (The book is listed in the references, not cited in the text.)
+% The "R" (raw) versions have no parentheses, to join several in one: (A; B).
+\newcommand{\aulaR}[2]{\hyperlink{cite.aulas}{Aula~#1, p.~#2}}
+\newcommand{\projetoR}[1]{\hyperlink{cite.projeto}{Projeto, p.~#1}}
+\newcommand{\aula}[2]{(\aulaR{#1}{#2})}
+\newcommand{\projeto}[1]{(\projetoR{#1})}
+
+\title{Controle Ótimo de uma Suspensão Ativa Veicular\\
+       \large LQR e LQG com Filtro de Kalman Discreto}
+\author{Samuel Schineider Bucher\\
+        Introdução ao Controle Ótimo e Robusto - PPGEE - UFES}
+\date{Dezembro de 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Este trabalho projeta e compara controladores ótimos para a suspensão ativa de um
+veículo de quatro rodas, com o objetivo de reduzir a vibração da carroceria e corrigir
+sua inclinação lateral. Um modelo linear de sete graus de liberdade é discretizado e usado
+para projetar um regulador linear quadrático (LQR) com estados ideais e ação integral na rolagem,
+e um controlador LQG, em que um filtro de Kalman estima os estados a partir de 13 sensores
+ruidosos. Em relação à suspensão passiva, o LQR reduz em 41\% a aceleração vertical e em 61\%
+a de arfagem em uma lombada, levando a extensão do pneu ao limite de contato com o solo,
+que a suspensão passiva ultrapassa, e ambos os controladores nivelam a carroceria em uma pista
+inclinada. O LQG com o ruído da pista como único ruído de processo mostrou-se instável
+para pequenos erros de ganho dos atuadores. Incluir a incerteza da força dos atuadores nas
+covariâncias do filtro levou a uma malha robusta em toda a faixa testada, com desempenho
+próximo ao do LQR ideal.
+\end{abstract}
+
+% ----------------------------------------------------------------------------
+\section{Introdução}
+
+A suspensão de um veículo precisa conciliar dois objetivos opostos: isolar a carroceria
+das irregularidades da pista, para o conforto dos passageiros, e manter as rodas em
+contato com o solo, para a aderência. Uma suspensão passiva, formada apenas por molas e
+amortecedores, fixa um compromisso entre esses objetivos. Uma suspensão ativa acrescenta
+em cada roda um atuador de força, cujo comando é calculado por um controlador a partir
+de medidas do veículo, o que permite melhorar esse compromisso.
+
+O enunciado do trabalho propõe controlar as suspensões de um veículo de quatro rodas com
+dois objetivos: reduzir a vibração da carroceria (objetivo primário) e corrigir a sua
+inclinação lateral (objetivo secundário) \projeto{2 e 3}. São itens obrigatórios a
+modelagem do problema, o projeto de um LQR supondo os estados medidos de forma ideal, o
+projeto de um controlador LQG com ruído de medição e perturbações, e a comparação dos
+controladores aplicados ao modelo.
+
+Este relatório apresenta esses itens. A Seção~\ref{sec:modelagem} desenvolve o modelo do
+veículo completo, da pista e dos sensores; a Seção~\ref{sec:analise} analisa os modos
+naturais, a controlabilidade e a observabilidade; a Seção~\ref{sec:lqr} projeta o LQR,
+com ação integral para o nivelamento; a Seção~\ref{sec:lqg} projeta o filtro de Kalman e
+o LQG e analisa a sua robustez a erros dos atuadores; e a Seção~\ref{sec:comparacao}
+compara os controladores no tempo e na frequência. A suspensão passiva (atuadores
+desligados) é usada como referência para quantificar os ganhos. As simulações foram 
+feitas em Python, e o código, organizado em cinco etapas que seguem a ordem deste texto,
+acompanha o relatório.
+
+% ----------------------------------------------------------------------------
+\section{Modelagem}
+\label{sec:modelagem}
+
+\subsection{Hipóteses e equações do veículo}
+
+O veículo é modelado como um corpo rígido plano (carroceria) apoiado em quatro
+suspensões independentes, cada uma com mola, amortecedor e atuador de força verticais,
+ligados a uma massa não suspensa (conjunto de roda e suspensão) que toca o solo através 
+de um pneu elástico \projeto{15, 22 e 23}. O atuador é tratado como ideal, aplicando 
+exatamente a força comandada, sem atraso e sem limite. Considera-se apenas a dinâmica 
+vertical, com o veículo em linha reta e velocidade constante, e as equações são 
+linearizadas para pequenos ângulos em torno do equilíbrio estático, de modo que a gravidade 
+se cancela. Adota-se o referencial NED \projeto{15}: $x$ para a frente, $y$ para a direita e $z$
+para baixo; a rolagem $\phi>0$ abaixa o lado direito e a arfagem $\theta>0$ levanta a
+frente. Os cantos são numerados como 1 (dianteiro esquerdo), 2 (dianteiro direito),
+3 (traseiro esquerdo) e 4 (traseiro direito), como na Figura~\ref{fig:model}. O
+desenvolvimento começou por um modelo de quarto de carro (etapa 1 do código);
+aqui se apresenta o veículo completo, necessário para tratar a rolagem.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{schematic_model}
+  \caption{Modelo do veículo completo com suspensão ativa: carroceria
+           (massa $m$, inércias $J_{xx}$ e $J_{yy}$), quatro massas não suspensas $m_u$
+           e, em cada canto, mola $k_s$, amortecedor $c_s$, atuador de força $F_i$ e
+           pneu $k_t$.}
+  \label{fig:model}
+\end{figure}
+
+As coordenadas generalizadas são
+$\mathbf{q} = [\,z \;\; \phi \;\; \theta \;\; z_{u1} \;\; z_{u2} \;\; z_{u3} \;\; z_{u4}\,]^T$:
+o deslocamento vertical, a rolagem e a arfagem da carroceria e os deslocamentos
+verticais das rodas. Para pequenos ângulos, a posição vertical da carroceria sobre o
+canto $i$, localizado em $(x_i, y_i)$ em relação ao centro de gravidade, é
+$z_{si} = z + y_i\phi - x_i\theta$, ou seja,
+\begin{equation}
+  \mathbf{z}_s = \mathbf{T}
+  \begin{bmatrix} z \\ \phi \\ \theta \end{bmatrix},
+  \qquad
+  \mathbf{T} =
+  \begin{bmatrix}
+    1 & -E & -a \\
+    1 & \phantom{-}E & -a \\
+    1 & -E & \phantom{-}b \\
+    1 & \phantom{-}E & \phantom{-}b
+  \end{bmatrix},
+  \label{eq:T}
+\end{equation}
+em que $a$ e $b$ são as distâncias do centro de gravidade aos eixos e $E$ é a meia
+bitola. A matriz $\mathbf{T}$ leva o movimento da carroceria aos cantos e, transposta,
+leva as forças dos cantos à força vertical e aos momentos de rolagem e de arfagem.
+
+Em cada canto \projeto{23} definem-se a compressão da suspensão
+$d_{si} = z_{si} - z_{ui}$, a compressão do pneu $d_{Ti} = z_{ui} - z_{ri}$ ($z_{ri}$ é a
+posição do solo sob a roda) e a força da suspensão
+\begin{equation}
+  F_{Si} = k_s\, d_{si} + c_s\, \dot d_{si} + F_i ,
+  \label{eq:FS}
+\end{equation}
+em que $F_i$ é a força do atuador ($F_{SA}$ no enunciado). Essa força empurra a
+carroceria para cima e a roda para baixo, de modo que
+\begin{equation}
+  \mathrm{diag}(m, J_{xx}, J_{yy})
+  \begin{bmatrix} \ddot z \\ \ddot\phi \\ \ddot\theta \end{bmatrix}
+  = -\mathbf{T}^T \mathbf{F}_S ,
+  \qquad
+  m_u\, \ddot z_{ui} = F_{Si} - k_t\, d_{Ti}, \quad i = 1,\dots,4 .
+  \label{eq:newton}
+\end{equation}
+Substituindo \eqref{eq:FS} em \eqref{eq:newton}, obtém-se
+$\mathbf{M}\ddot{\mathbf{q}} + \mathbf{C}\dot{\mathbf{q}} + \mathbf{K}\mathbf{q}
+= \mathbf{H}_F\mathbf{F} + \mathbf{H}_r\mathbf{z}_r$, com
+$\mathbf{M} = \mathrm{diag}(m, J_{xx}, J_{yy}, m_u\mathbf{I})$,
+\[
+  \mathbf{K} =
+  \begin{bmatrix}
+    k_s \mathbf{T}^T\mathbf{T} & -k_s \mathbf{T}^T \\
+    -k_s \mathbf{T} & (k_s + k_t)\mathbf{I}
+  \end{bmatrix}\!,
+  \quad
+  \mathbf{C} =
+  \begin{bmatrix}
+    c_s \mathbf{T}^T\mathbf{T} & -c_s \mathbf{T}^T \\
+    -c_s \mathbf{T} & c_s\mathbf{I}
+  \end{bmatrix}\!,
+  \quad
+  \mathbf{H}_F =
+  \begin{bmatrix} -\mathbf{T}^T \\ \mathbf{I} \end{bmatrix}\!,
+  \quad
+  \mathbf{H}_r =
+  \begin{bmatrix} \mathbf{0} \\ k_t\mathbf{I} \end{bmatrix}\!.
+\]
+Com o estado $\mathbf{x} = [\,\mathbf{q}^T \;\; \dot{\mathbf{q}}^T\,]^T$, de 14
+componentes, chega-se à forma de espaço de estados \aula{1}{9 e 10}
+\begin{equation}
+  \dot{\mathbf{x}} = \mathbf{A}\mathbf{x} + \mathbf{B}\mathbf{F} + \mathbf{E}_r\mathbf{z}_r ,
+  \qquad
+  \mathbf{A} =
+  \begin{bmatrix}
+    \mathbf{0} & \mathbf{I} \\
+    -\mathbf{M}^{-1}\mathbf{K} & -\mathbf{M}^{-1}\mathbf{C}
+  \end{bmatrix}\!,
+  \quad
+  \mathbf{B} =
+  \begin{bmatrix} \mathbf{0} \\ \mathbf{M}^{-1}\mathbf{H}_F \end{bmatrix}\!,
+  \quad
+  \mathbf{E}_r =
+  \begin{bmatrix} \mathbf{0} \\ \mathbf{M}^{-1}\mathbf{H}_r \end{bmatrix}\!.
+  \label{eq:ss}
+\end{equation}
+Os parâmetros do veículo (Tabela~\ref{tab:params}) foram fornecidos pelo cliente. A
+massa suspensa é a massa total de 1260~kg menos as quatro massas não suspensas de 40~kg.
+Para as inércias e a rigidez do pneu foram informadas faixas aproximadas, das quais se
+adota o ponto médio. O veículo mede 3,5~m por 1,8~m e, como no modelo tridimensional do
+enunciado \projeto{9 e 15}, as suspensões ficam nos cantos da carroceria, de modo que
+$a + b = 3{,}5$~m e $2E = 1{,}8$~m. A posição do centro de gravidade é incerta, mas mais
+próxima da frente; adota-se $a = 1{,}6$~m.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Parâmetros do veículo e da simulação.}
+  \label{tab:params}
+  \begin{tabular}{llr@{\hspace{2.5em}}llr}
+    \toprule
+    Massa suspensa & $m$ & 1100~kg & Rigidez da suspensão & $k_s$ & 30\,000~N/m \\
+    Inércia de rolagem & $J_{xx}$ & 350~kg\,m$^2$ & Amortecimento & $c_s$ & 3000~N\,s/m \\
+    Inércia de arfagem & $J_{yy}$ & 1450~kg\,m$^2$ & Rigidez do pneu & $k_t$ & 112\,500~N/m \\
+    CG ao eixo dianteiro & $a$ & 1,6~m & Massa não suspensa & $m_u$ & 40~kg \\
+    CG ao eixo traseiro & $b$ & 1,9~m & Velocidade & $V$ & 5~m/s \\
+    Meia bitola & $E$ & 0,9~m & Amostragem & $T_s$ & 10~ms \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Pista, sensores e discretização}
+
+Para que o filtro de Kalman possa estimar a pista (Seção~\ref{sec:lqg}), as quatro
+alturas do solo são incluídas no estado, seguindo a ideia de estado aumentado
+\aula{14}{7 e 13}, e modeladas como ruído branco filtrado,
+\begin{equation}
+  \dot z_{ri} = -\alpha\, z_{ri} + w_i , \qquad \alpha = 0{,}5~\text{s}^{-1},
+  \label{eq:road}
+\end{equation}
+o que leva ao estado de projeto $\mathbf{x}_a = [\,\mathbf{x}^T \;\; \mathbf{z}_r^T\,]^T$,
+de 18 componentes. Os atuadores não alteram a pista, de modo que esses estados são não
+controláveis; com $\alpha > 0$ eles são estáveis e o sistema permanece estabilizável,
+condição necessária para o LQR (Seção~\ref{sec:analise}). As simulações usam dois cenários
+com dimensões escolhidas neste trabalho: uma lombada cossenoidal de 5~cm de altura e
+1~m de comprimento, percorrida a 18~km/h (as rodas traseiras a encontram 0,70~s depois
+das dianteiras), e uma pista em que o solo sob as rodas esquerdas sobe suavemente 5~cm e
+permanece elevado, uma inclinação lateral (\emph{bank}) de $1{,}59^\circ$. Em NED, uma
+elevação do solo corresponde a $z_r$ negativo.
+
+Dos sensores disponíveis \projeto{33}, supondo a IMU no centro de gravidade e que o
+seu acelerômetro também sente a gravidade, são usadas 13 medidas: a aceleração vertical $\ddot z$,
+que depende diretamente das forças dos atuadores; as componentes da gravidade nos eixos 
+lateral e longitudinal do acelerômetro, $-g\phi$ e $g\theta$, única medida da rolagem \emph{absoluta},
+necessária para o nivelamento; as taxas $\dot\phi$ e $\dot\theta$ dos giroscópios; as quatro
+compressões da suspensão; e as quatro distâncias da carroceria ao solo
+$z_{ri} - z_{si}$, medidas pelos lasers. Os \emph{encoders} medem a rotação das rodas,
+que não informa o movimento vertical, e não são usados. As medidas formam
+$\mathbf{y} = \mathbf{C}_y\mathbf{x}_a + \mathbf{D}_y\mathbf{F} + \mathbf{v}$, em que
+$\mathbf{v}$ é o ruído de medição. Os desvios-padrão vêm das folhas de dados dos sensores.
+A folha de dados da IMU Xsens MTi-G-710 (\hyperlink{cite.xsens}{Xsens, 2025}) informa a densidade
+espectral do ruído, $60~\mu g/\sqrt{\text{Hz}}$ no acelerômetro e $0{,}01^\circ/\text{s}/\sqrt{\text{Hz}}$ no
+giroscópio; como a variância é a integral da densidade espectral \aula{17}{3}, a banda até
+a frequência de Nyquist de 50~Hz dá 0,0042~m/s$^2$ e 0,0012~rad/s. Para os lasers Acuity
+AR500 (\hyperlink{cite.acuity}{Acuity, 2024}), usa-se a resolução, 0,05~mm na deflexão e 0,2~mm na distância ao solo; a
+linearidade da folha de dados é um erro sistemático, e não ruído branco.
+
+O controlador e o filtro de Kalman são digitais e rodam na taxa da IMU, 100~Hz
+($T_s = 10$~ms), em que todos os sensores são lidos. O modelo é discretizado com
+segurador de ordem zero \aula{4}{37--45}:
+\begin{equation}
+  \mathbf{x}_{k+1} = \mathbf{A}_d\mathbf{x}_k + \mathbf{B}_d\mathbf{F}_k
+                   + \mathbf{E}_d\mathbf{w}_k ,
+  \qquad
+  \mathbf{A}_d = e^{\mathbf{A}T_s},
+  \quad
+  \mathbf{B}_d = \left(\int_0^{T_s} e^{\mathbf{A}\sigma}\,d\sigma\right)\mathbf{B} .
+  \label{eq:zoh}
+\end{equation}
+Como a força é mantida constante durante cada período, o acelerômetro amostrado no
+instante $k$ ainda sente o comando anterior, $\mathbf{F}_{k-1}$. Nas simulações, o
+veículo ``real'' é a discretização exata do modelo contínuo, excitado pelo perfil
+verdadeiro da pista.
+
+% ----------------------------------------------------------------------------
+\section{Análise do Sistema}
+\label{sec:analise}
+
+\subsection{Modos naturais da suspensão passiva}
+
+Os polos do sistema são os autovalores de $\mathbf{A}$ \aula{1}{46--54}. Para um
+par complexo $s = -\xi\omega_n \pm j\omega_n\sqrt{1-\xi^2}$, a frequência natural e o
+fator de amortecimento são $\omega_n = |s|$ e $\xi = -\mathrm{Re}(s)/|s|$
+\aula{12}{18}. A Tabela~\ref{tab:modos} mostra os modos oscilatórios da suspensão
+passiva ($\mathbf{F} = \mathbf{0}$), identificados pela coordenada que domina cada
+autovetor.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Modos naturais da suspensão passiva.}
+  \label{tab:modos}
+  \begin{tabular}{lcc}
+    \toprule
+    Modo & $f_n = \omega_n/2\pi$ (Hz) & $\xi$ \\
+    \midrule
+    Vertical da carroceria (\emph{heave}) & 1,60 & 0,37 \\
+    Arfagem (\emph{pitch})                & 3,44 & 0,54 \\
+    Rolagem (\emph{roll})                 & 3,81 & 0,51 \\
+    Rodas (\emph{wheel hop}, 3 modos)     & 6,26 a 9,50 & 0,63 a 0,98 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+O sistema é estável e bem amortecido: todos os polos estão no semiplano esquerdo
+e, após a discretização, dentro do círculo unitário (\aulaR{5}{3}). Os modos se dividem
+em dois grupos: três modos da carroceria, entre 1,6 e 3,8~Hz, e os modos das rodas,
+entre 6 e 10~Hz; o quarto modo das rodas é superamortecido (dois polos reais) e não
+aparece na tabela. Os primeiros determinam o conforto, pois correspondem ao movimento
+sentido pelos passageiros; os segundos estão ligados à aderência, pois fazem a roda
+oscilar contra o pneu.
+
+\subsection{Controlabilidade e estabilizabilidade}
+
+O teste de controlabilidade verifica se a matriz
+$[\,\mathbf{B} \;\; \mathbf{A}\mathbf{B} \;\; \cdots \;\; \mathbf{A}^{n-1}\mathbf{B}\,]$
+tem posto $n$ (\aulaR{6}{46 e 47}; \aulaR{12}{8}). Para o veículo (14
+estados), o posto é 14: com os quatro atuadores é possível levar qualquer estado do
+veículo a qualquer valor. Para o modelo de projeto usado pelo controlador, que inclui
+também os quatro estados da pista e a integral da rolagem (Seção~\ref{sec:lqr}), o posto
+é 15 de 19. Os quatro modos que faltam são os da pista: os atuadores não alteram o solo.
+Esses modos, porém, são estáveis (em tempo discreto, polo $e^{-\alpha T_s} = 0{,}995$),
+de modo que o sistema é \emph{estabilizável}
+(\aulaR{6}{69--72}; \aulaR{12}{10}). Para que a equação de Riccati do LQR tenha solução
+(Seção~\ref{sec:lqr}), basta que os estados não controláveis sejam estáveis.
+
+\subsection{Observabilidade}
+
+Analogamente, o sistema é observável se a matriz
+$[\,\mathbf{C}^T \;\; (\mathbf{C}\mathbf{A})^T \;\; \cdots \;\;
+(\mathbf{C}\mathbf{A}^{n-1})^T\,]^T$ tem posto $n$
+(\aulaR{6}{11 e 12}; \aulaR{12}{8}). Com os 13 sensores, o posto é 18: todos os estados do modelo de
+projeto, inclusive as velocidades e as alturas da pista, que não são medidas
+diretamente, podem ser estimados.
+
+O teste de posto informa se a estimação é possível, mas não se ela é bem condicionada.
+Sem as componentes da gravidade medidas pelo acelerômetro, por exemplo, o posto continua
+18, mas a rolagem absoluta só pode ser inferida pela hipótese de que a pista volta a zero
+(Equação~\eqref{eq:road}), e uma inclinação constante da pista seria confundida com
+rolagem da carroceria; na prática, o nivelamento depende da gravidade medida pelo
+acelerômetro. Da mesma forma, um deslocamento vertical comum do veículo e da pista
+(subindo ou descendo juntos, como em uma rampa) não altera nenhuma deflexão e não gera
+aceleração, e só pode ser distinguido pelo mesmo modelo da pista. Essa direção
+fracamente observável aparece como um polo muito lento do estimador (Seção~\ref{sec:lqg})
+e é a origem do problema de robustez da Seção~\ref{sec:robustez}.
+
+% ----------------------------------------------------------------------------
+\section{Controle LQR com Estados Ideais}
+\label{sec:lqr}
+
+\subsection{Problema de controle ótimo e escolha dos pesos}
+
+O primeiro controlador supõe que todo o estado de projeto (veículo e pista) é medido sem
+ruído. O regulador linear quadrático (LQR) discreto
+de horizonte infinito escolhe a lei de controle que minimiza
+\begin{equation}
+  J = \sum_{k=0}^{\infty} \left( \mathbf{x}_k^T \mathbf{Q}\, \mathbf{x}_k
+      + \mathbf{u}_k^T \mathbf{R}\, \mathbf{u}_k \right),
+  \qquad \mathbf{Q} = \mathbf{Q}^T \geq 0, \quad \mathbf{R} = \mathbf{R}^T > 0,
+  \label{eq:lqr_cost}
+\end{equation}
+sujeito a $\mathbf{x}_{k+1} = \mathbf{A}_d\mathbf{x}_k + \mathbf{B}_d\mathbf{u}_k$
+\aula{12}{37--43}. A solução é $\mathbf{u}_k = -\mathbf{K}\mathbf{x}_k$, com
+$\mathbf{K} = (\mathbf{R} + \mathbf{B}_d^T\mathbf{P}\mathbf{B}_d)^{-1}
+\mathbf{B}_d^T\mathbf{P}\mathbf{A}_d$, em que $\mathbf{P}$ resolve a equação algébrica de
+Riccati discreta
+\begin{equation}
+  \mathbf{P} = \mathbf{A}_d^T\mathbf{P}\mathbf{A}_d
+  - \mathbf{A}_d^T\mathbf{P}\mathbf{B}_d
+    (\mathbf{R} + \mathbf{B}_d^T\mathbf{P}\mathbf{B}_d)^{-1}
+    \mathbf{B}_d^T\mathbf{P}\mathbf{A}_d + \mathbf{Q} ,
+  \label{eq:dare}
+\end{equation}
+que tem solução estabilizante se $(\mathbf{A}_d, \mathbf{B}_d)$ é estabilizável e
+$(\mathbf{A}_d, \mathbf{Q})$ é detectável \aula{12}{42 e 43}.
+
+Os pesos seguem a regra de Bryson, que pondera cada variável pelo inverso do quadrado do
+seu valor máximo aceitável, $q_i = 1/x_{\max,i}^2$ e $r_i = 1/u_{\max,i}^2$
+\aula{10}{33}. No quarto de carro, os estados já são as grandezas de interesse e
+$\mathbf{Q}$ é diagonal, como no slide. No veículo completo, as compressões são
+combinações dos estados; aplica-se então a regra às variáveis
+$\mathbf{z}_w = \mathbf{C}_w\mathbf{x}_a$ da Tabela~\ref{tab:bryson}, com
+$\mathbf{W} = \mathrm{diag}(1/z_{\max,i}^2)$. Como
+$\mathbf{z}_w^T\mathbf{W}\mathbf{z}_w = \mathbf{x}_a^T\mathbf{C}_w^T\mathbf{W}\mathbf{C}_w
+\mathbf{x}_a$, o custo mantém a forma \eqref{eq:lqr_cost}, com
+$\mathbf{Q} = \mathbf{C}_w^T\mathbf{W}\mathbf{C}_w \geq 0$.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Valores máximos aceitáveis usados na regra de Bryson.}
+  \label{tab:bryson}
+  \begin{tabular}{lll}
+    \toprule
+    Variável & Limite & Justificativa \\
+    \midrule
+    Velocidade vertical da carroceria & 0,03~m/s & conforto \\
+    Velocidade de rolagem & $0{,}03/E$~rad/s & mesma velocidade nos cantos \\
+    Velocidade de arfagem & $0{,}06/(a+b)$~rad/s & mesma velocidade nos cantos \\
+    Ângulo de rolagem & $1^\circ$ & nivelamento \\
+    Compressão da suspensão & 8~cm & curso disponível \\
+    Compressão do pneu & 1~cm & cerca de 1/3 da compressão estática \\
+    Integral da rolagem & $0{,}5^\circ\,$s & ação integral \\
+    Força de cada atuador & 500~N & esforço aceitável \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+O conforto está ligado à aceleração da carroceria, mas ela depende diretamente das forças
+dos atuadores; ponderá-la acrescentaria ao custo um termo cruzado entre estado e
+controle, fora da forma \eqref{eq:lqr_cost}. Por isso pondera-se a velocidade da
+carroceria, que é um estado, e as acelerações são usadas apenas para avaliar os
+resultados. O limite do pneu se baseia na sua compressão estática, de 2,95~cm na frente e
+2,54~cm atrás: uma extensão maior faz a roda perder o contato com o solo. A força de
+500~N é uma escolha de projeto, não a saturação do atuador: um LQR menos agressivo deixa
+passar menos ruído dos sensores quando os estados forem estimados (Seção~\ref{sec:lqg}).
+
+\subsection{Ação integral para o nivelamento}
+\label{sec:integral}
+
+Uma pista inclinada é uma perturbação constante: para manter a carroceria nivelada, os
+atuadores precisam exercer forças constantes, e um LQR puramente proporcional deixa um
+erro de rolagem em regime. Para eliminá-lo, acrescenta-se ao estado a integral do ângulo
+de rolagem (\aulaR{9}{23--31}; \aulaR{11}{17--19}), discretizada por Euler direto
+\aula{4}{47}, $x_{I,k+1} = x_{I,k} + T_s\phi_k$. O estado aumentado tem 19 componentes,
+e o ganho $\mathbf{K}$ ($4\times 19$) é obtido de \eqref{eq:dare}, com a lei de controle
+$\mathbf{u}_k = -\mathbf{K}\,[\,\mathbf{x}_{a,k}^T \;\; x_{I,k}\,]^T$. A malha fechada é
+estável, com polo dominante em $|z| = 0{,}9906$ (constante de tempo de 1,1~s).
+
+\subsection{Resultados}
+
+A Tabela~\ref{tab:lqr} compara a suspensão passiva e o LQR (valores RMS sobre os 6~s de
+simulação). Na lombada, o LQR reduz a aceleração vertical RMS em 41\% e a de arfagem em
+61\%. O preço é usar mais curso da suspensão (4,71~cm contra 3,58~cm) e força de até
+2,3~kN. Quanto ao pneu, a suspensão passiva estende o pneu traseiro em 3,55~cm, além da
+compressão estática de 2,54~cm: a roda perde o contato com o solo por um instante, e a
+partir desse ponto o modelo linear deixa de valer. O LQR reduz essa extensão a 2,54~cm,
+no limite; nesse cenário, o controle melhora o conforto sem perder a aderência. A
+resposta no tempo na lombada é mostrada na Seção~\ref{sec:comparacao}, junto com a do LQG.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Suspensão passiva e LQR com estados ideais. A extensão do pneu é a dos pneus
+           traseiros, os mais solicitados (limite de perda de contato: 2,54~cm).
+           Em negrito, o melhor valor de cada indicador. A deflexão da suspensão e a
+           força são o custo do controle e não são destacadas.}
+  \label{tab:lqr}
+  \begin{tabular}{lcccc}
+    \toprule
+    & \multicolumn{2}{c}{Lombada} & \multicolumn{2}{c}{Pista inclinada} \\
+    \cmidrule(lr){2-3} \cmidrule(lr){4-5}
+    & Passiva & LQR & Passiva & LQR \\
+    \midrule
+    Aceleração vertical RMS (m/s$^2$)     & 0,879 & \textbf{0,515} & 0,025 & \textbf{0,010} \\
+    Aceleração vertical de pico (m/s$^2$) & 5,26  & \textbf{3,30}  & 0,09  & \textbf{0,04} \\
+    Aceleração de arfagem RMS (rad/s$^2$) & 1,228 & \textbf{0,480} & 0,020 & \textbf{0,006} \\
+    Deflexão máxima da suspensão (cm)     & 3,58  & 4,71  & 0,94  & 2,71 \\
+    Extensão máxima do pneu (cm)          & 3,55 & \textbf{2,54} & 0,25 & \textbf{0,22} \\
+    Força máxima do atuador (N)           & 0     & 2273  & 0     & 843 \\
+    Rolagem final ($^\circ$)              & \textbf{0,00} & \textbf{0,00} & 1,59 & \textbf{0,01} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.8\textwidth]{step02_full_car_bank}
+  \caption{Pista inclinada (o solo sob as rodas esquerdas sobe 5~cm): ângulo de rolagem
+           com a suspensão passiva e com o LQR sem e com ação integral, e força do
+           atuador dianteiro esquerdo com o LQR.}
+  \label{fig:bank_lqr}
+\end{figure}
+
+Na pista inclinada (Figura~\ref{fig:bank_lqr}), a carroceria da suspensão passiva
+acompanha o solo e termina inclinada de $1{,}59^\circ$. Sem ação integral, o LQR ainda
+deixa $1{,}17^\circ$ em regime. Com ela a rolagem vai a zero, com os atuadores mantendo
+forças constantes de sinais opostos: cerca de $-810$~N do lado esquerdo, que recolhe a
+suspensão, e $+685$~N do lado direito, que a estende.
+
+% ----------------------------------------------------------------------------
+\section{Filtro de Kalman e Controle LQG}
+\label{sec:lqg}
+
+\subsection{Filtro de Kalman}
+
+Na prática, só as 13 medidas ruidosas da Seção~\ref{sec:modelagem} estão disponíveis:
+nenhuma velocidade é medida e a pista é desconhecida. O sistema é então tratado como
+estocástico (\aulaR{13}{4 e 5}),
+\begin{equation}
+  \mathbf{x}_{k+1} = \mathbf{A}_d\mathbf{x}_k + \mathbf{B}_d\mathbf{u}_k + \mathbf{w}_k ,
+  \qquad
+  \mathbf{y}_k = \mathbf{C}_y\mathbf{x}_k + \mathbf{D}_y\mathbf{u}_{k-1} + \mathbf{v}_k ,
+  \label{eq:stochastic}
+\end{equation}
+em que $\mathbf{x}$ é o estado de projeto (veículo e pista), $\mathbf{w}_k$ é o ruído de
+processo, de covariância $\mathbf{R}_w$, e $\mathbf{v}_k$ é o ruído de medição, de
+covariância $\mathbf{R}_v$. A principal fonte de ruído de processo é a pista: as
+velocidades $w_i$ da Equação~\eqref{eq:road} são tratadas como ruído branco de
+desvio-padrão 0,5~m/s. $\mathbf{R}_v$ é diagonal, com os desvios-padrão dos sensores da
+Seção~\ref{sec:modelagem}.
+
+O filtro de Kalman alterna, a cada amostra, três passos \aula{13}{14}: a inovação, que
+compara a medida com a previsão; a correção da estimativa; e a predição da próxima
+amostra:
+\begin{equation}
+  \hat{\mathbf{x}}_{k|k} = \hat{\mathbf{x}}_{k|k-1}
+  + \mathbf{M}\left(\mathbf{y}_k - \mathbf{C}_y\hat{\mathbf{x}}_{k|k-1}
+  - \mathbf{D}_y\mathbf{u}_{k-1}\right),
+  \qquad
+  \hat{\mathbf{x}}_{k+1|k} = \mathbf{A}_d\hat{\mathbf{x}}_{k|k} + \mathbf{B}_d\mathbf{u}_k .
+  \label{eq:kf}
+\end{equation}
+Usa-se a versão estacionária do filtro \aula{13}{16 e 17}: o ganho de correção
+$\mathbf{M} = \mathbf{P}\mathbf{C}_y^T(\mathbf{C}_y\mathbf{P}\mathbf{C}_y^T +
+\mathbf{R}_v)^{-1}$ é constante, e $\mathbf{P}$, a covariância do erro de predição, é a
+solução de uma equação de Riccati discreta, dual da do LQR. O ganho
+$\mathbf{L}_{KF}$ dos slides corresponde a $\mathbf{A}_d\mathbf{M}$: é o mesmo filtro,
+escrito na forma de predição.
+
+\subsection{Controle LQG}
+
+O controlador LQG aplica o ganho do LQR da Seção~\ref{sec:lqr} à estimativa do filtro,
+$\mathbf{u}_k = -\mathbf{K}\,[\,\hat{\mathbf{x}}_{k|k}^T \;\; \hat x_{I,k}\,]^T$, em que a
+integral da rolagem passa a usar o ângulo estimado (Figura~\ref{fig:blocks}). Pelo
+princípio da separação, o regulador e o filtro podem ser projetados de forma
+independente, e os polos da malha fechada são a união dos polos de cada um
+(\aulaR{12}{23}; \aulaR{14}{10}).
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{schematic_block_diagram}
+  \caption{Malha fechada com o controlador LQG: o filtro de Kalman estima os estados
+           do carro e da pista a partir dos 13 sensores ruidosos; o ganho do LQR usa a
+           estimativa e a integral da rolagem estimada. No LQR com estados ideais, o
+           filtro é substituído pela medição exata do estado.}
+  \label{fig:blocks}
+\end{figure}
+
+Com $\mathbf{R}_w$ contendo apenas o ruído da pista, o resultado é próximo do LQR ideal:
+na lombada, a aceleração vertical RMS é de 0,536~m/s$^2$ (0,515~m/s$^2$ com o LQR) e a de
+arfagem, de 0,480~rad/s$^2$, igual à do LQR; na pista inclinada, a rolagem final é de
+$0{,}02^\circ$. O estimador é estável, mas tem um polo muito lento ($|z| = 0{,}9995$,
+constante de tempo de 21~s), associado à direção fracamente observável discutida na
+Seção~\ref{sec:analise}: o veículo e a pista subindo ou descendo juntos.
+
+\subsection{Robustez a erros do atuador}
+\label{sec:robustez}
+
+O LQG não herda as propriedades de robustez do LQR \aula{14}{11}.
+Para verificar isso, supõe-se que os atuadores reais apliquem $(1+\delta)$ vezes a força
+comandada, sem que o controlador saiba. A malha fechada, com o filtro e o integrador,
+pode ser escrita como um único sistema aumentado, e é estável se todos os
+seus polos estiverem dentro do círculo unitário. Testando $\delta$ entre
+$-90\%$ e $+100\%$, o LQR permanece estável em toda a faixa. O LQG com $\mathbf{R}_w$
+apenas da pista, porém, fica instável com todos os erros positivos testados, a
+partir de $+2\%$.
+
+O mecanismo é a direção fracamente observável. O controlador usa a velocidade vertical
+absoluta da carroceria, que o filtro obtém essencialmente integrando o acelerômetro. Se o
+atuador empurra mais do que o modelo prevê, essa integração deriva lentamente na direção
+``veículo e pista juntos'', e o controle reforça a deriva. A
+Figura~\ref{fig:gain_error} mostra a consequência: com $+10\%$ de erro, a velocidade
+vertical diverge alguns segundos depois da lombada.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{step04_actuator_gain_error}
+  \caption{Velocidade vertical da carroceria na lombada quando os atuadores reais
+           aplicam 1,10 vezes a força comandada. O LQG com $\mathbf{R}_w$ apenas da
+           pista diverge; o LQR e o LQG final permanecem estáveis.}
+  \label{fig:gain_error}
+\end{figure}
+
+A correção usa apenas a teoria do filtro de Kalman: o erro de força do atuador é uma
+entrada aleatória do modelo e, portanto, ruído. Ele aparece nas duas equações de
+\eqref{eq:stochastic}: move o veículo através de $\mathbf{B}_d$ e é lido pelo
+acelerômetro através de $\mathbf{D}_y$. Com desvio-padrão $\sigma_F$ por atuador,
+\begin{equation}
+  \mathbf{R}_w = \mathbf{E}_d\,\sigma_{r}^2\,\mathbf{E}_d^T
+               + \mathbf{B}_d\,\sigma_F^2\,\mathbf{B}_d^T ,
+  \qquad
+  \mathbf{R}_v = \mathrm{diag}(\sigma_{v,i}^2) + \mathbf{D}_y\,\sigma_F^2\,\mathbf{D}_y^T .
+  \label{eq:covariances}
+\end{equation}
+A Tabela~\ref{tab:sigmaF} mostra o efeito de $\sigma_F$. Quanto maior, mais o filtro
+``desconfia'' do modelo do atuador e mais robusta é a malha; em contrapartida, as
+estimativas pioram. O conforto na lombada não é prejudicado: a aceleração vertical RMS
+até diminui um pouco. A partir de 300~N, a malha é estável em toda a faixa testada;
+adotou-se $\sigma_F = 1000$~N.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Efeito da incerteza da força do atuador $\sigma_F$ no LQG (lombada). O erro
+           de estimação é o RMS do erro na velocidade vertical da carroceria. Em negrito,
+           o melhor valor de cada coluna.}
+  \label{tab:sigmaF}
+  \begin{tabular}{rccc}
+    \toprule
+    $\sigma_F$ (N) & Erro de ganho tolerado & Aceleração vertical RMS (m/s$^2$)
+      & Erro de estimação (cm/s) \\
+    \midrule
+    0    & $-90\%$ a $+0\%$   & 0,536 & \textbf{0,05} \\
+    100  & $-90\%$ a $+10\%$  & 0,494 & 0,67 \\
+    300  & \textbf{\boldmath$-90\%$ a $+100\%$} & \textbf{0,493} & 0,70 \\
+    1000 & \textbf{\boldmath$-90\%$ a $+100\%$} & \textbf{0,493} & 0,71 \\
+    3000 & \textbf{\boldmath$-90\%$ a $+100\%$} & \textbf{0,493} & 0,71 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Qualidade da estimação}
+
+A Figura~\ref{fig:estimation} mostra o que o filtro final estima. A rolagem absoluta, que
+não é medida diretamente, é bem reconstruída a partir da gravidade lida pelo acelerômetro
+e dos giroscópios, e é ela que permite o nivelamento com o LQG. Na lombada, a velocidade
+vertical da carroceria é superestimada nos vales, a altura da pista é subestimada, e surge
+uma falsa depressão da pista dianteira quando as rodas traseiras passam pela lombada. Esse
+é o efeito da direção fracamente observável, acentuado pela desconfiança no atuador: o
+erro RMS na velocidade vertical sobe de 0,05~cm/s, com $\mathbf{R}_w$ apenas da pista,
+para 0,71~cm/s. Em compensação, o polo mais lento do estimador passa a ter constante de
+tempo de 4,9~s, em vez de 21~s.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{step05_estimation}
+  \caption{Estimativas do filtro de Kalman final (LQG). Gráfico superior: velocidade vertical da
+           carroceria e posição do solo sob a roda dianteira esquerda, na lombada.
+           Gráfico inferior: ângulo de rolagem absoluto, na pista inclinada.}
+  \label{fig:estimation}
+\end{figure}
+
+% ----------------------------------------------------------------------------
+\section{Comparação dos Controladores}
+\label{sec:comparacao}
+
+Os controladores comparados são o LQR com estados ideais e o LQG com o filtro de
+Kalman da Seção~\ref{sec:robustez}, tendo a suspensão passiva (atuadores desligados)
+como referência.
+
+\subsection{Resposta no tempo}
+
+A Figura~\ref{fig:bump} mostra a passagem pela lombada e a Tabela~\ref{tab:comparacao}
+resume os dois cenários. Na lombada, o LQG final tem desempenho próximo ao do LQR: reduz
+a aceleração vertical em 44\% e a de arfagem em 62\% (41\% e 61\% com o LQR), usando um
+pouco mais de curso e de força. O LQG ficar ligeiramente à frente não contradiz a
+otimalidade do LQR, que minimiza o custo \eqref{eq:lqr_cost}, e não as acelerações RMS.
+O preço do LQG é o ruído dos sensores: a sua força tem desvio-padrão de cerca de 20~N em
+pista plana, e esse ruído aparece na carroceria como uma aceleração de rolagem de
+0,15~rad/s$^2$ RMS, inexistente com o LQR ideal; na pista inclinada, onde o movimento é
+pequeno, esse ruído domina as acelerações do LQG. Na lombada, o LQR leva a extensão do
+pneu ao limite de contato e o LQG fica um pouco abaixo dele, enquanto a suspensão passiva
+o ultrapassa; na pista inclinada, os dois nivelam a carroceria.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.85\textwidth]{step05_bump}
+  \caption{Veículo passando por uma lombada de 5~cm a 18~km/h: suspensão passiva,
+           LQR com estados ideais e LQG.}
+  \label{fig:bump}
+\end{figure}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Comparação dos controladores finais nos dois cenários. A extensão do pneu é a
+           dos pneus traseiros (limite de perda de contato: 2,54~cm). Em negrito, o melhor
+           valor de cada indicador; a força é o custo do controle e não é destacada.}
+  \label{tab:comparacao}
+  \begin{tabular}{lcccccc}
+    \toprule
+    & \multicolumn{3}{c}{Lombada} & \multicolumn{3}{c}{Pista inclinada} \\
+    \cmidrule(lr){2-4} \cmidrule(lr){5-7}
+    & Passiva & LQR & LQG & Passiva & LQR & LQG \\
+    \midrule
+    Aceleração vertical RMS (m/s$^2$)      & 0,879 & 0,515 & \textbf{0,493} & 0,025 & \textbf{0,010} & 0,040 \\
+    Aceleração de arfagem RMS (rad/s$^2$)  & 1,228 & 0,480 & \textbf{0,464} & 0,020 & \textbf{0,006} & 0,064 \\
+    Aceleração de rolagem RMS (rad/s$^2$)  & \textbf{0,000} & \textbf{0,000} & 0,154 & 0,025 & \textbf{0,020} & 0,155 \\
+    Extensão máxima do pneu (cm)           & 3,55 & 2,54 & \textbf{2,48} & 0,25 & \textbf{0,22} & \textbf{0,22} \\
+    Força máxima do atuador (N)            & 0     & 2273  & 2455  & 0     & 843   & 1057 \\
+    Rolagem final ($^\circ$)               & \textbf{0,00} & \textbf{0,00} & 0,01 & 1,59 & \textbf{0,01} & 0,02 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Resposta em frequência e normas}
+
+Para a análise em frequência, as malhas fechadas são escritas como sistemas lineares
+cuja entrada é a pista e cuja saída são as variáveis de desempenho. Para o LQG, o estado
+inclui o veículo, a predição do filtro e o integrador. Sem ruído, esses
+modelos reproduzem exatamente as simulações no tempo.
+
+Na Figura~\ref{fig:freq}, os controladores eliminam a ressonância da carroceria, entre
+1,6 e 4~Hz, onde a suspensão passiva transmite mais aceleração. Acima de cerca de 8~Hz,
+porém, o LQR e o LQG transmitem mais aceleração que a passiva, e as curvas dos dois
+praticamente coincidem. Na aderência, os controladores reduzem a compressão do pneu nas
+frequências da carroceria, mas aumentam em cerca de 17\% o pico perto da frequência das
+rodas (9~Hz): a aderência melhora para ondulações lentas, como a lombada, e piora um
+pouco perto do modo das rodas. No nivelamento, a suspensão passiva inclina $0{,}32^\circ$
+por centímetro de elevação do solo em baixa frequência, enquanto com LQR e LQG a resposta
+tende a zero, efeito da ação integral.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.85\textwidth]{step05_frequency_response}
+  \caption{Módulo da resposta em frequência: aceleração vertical e compressão do pneu
+           traseiro para uma elevação igual sob as quatro rodas, e ângulo de rolagem
+           para uma elevação apenas sob as rodas esquerdas.}
+  \label{fig:freq}
+\end{figure}
+
+As normas resumem essas curvas em números \aula{15}{17--19}. A norma $\mathcal{H}_2$ é a
+raiz da integral do quadrado da resposta em frequência e corresponde ao valor RMS da
+saída quando a entrada é ruído branco; a norma $\mathcal{H}_\infty$ é o pico do maior
+valor singular \aula{15}{10} e corresponde à pior entrada senoidal. Tomando como entrada
+as velocidades verticais da pista como ruído branco (a mesma hipótese do filtro de
+Kalman) e como saída as acelerações da carroceria nos cantos, obtém-se a
+Tabela~\ref{tab:normas}.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Normas do canal de conforto (velocidades da pista $\rightarrow$ acelerações
+           da carroceria). Em negrito, o menor valor de cada norma.}
+  \label{tab:normas}
+  \begin{tabular}{lcccc}
+    \toprule
+    & $\mathcal{H}_2$ & vs.\ passiva & $\mathcal{H}_\infty$ & vs.\ passiva \\
+    \midrule
+    Passiva & 89,8 & ---       & 20,22 & --- \\
+    LQR     & \textbf{78,5} & \textbf{\boldmath$-13\%$} & \textbf{11,44} & \textbf{\boldmath$-43\%$} \\
+    LQG     & 82,4 & $-8\%$    & 11,57 & $-43\%$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Os dois controladores reduzem as duas normas. A redução da norma $\mathcal{H}_\infty$ é
+maior porque o pior caso da suspensão passiva está na ressonância da carroceria, perto de
+4~Hz, que os controladores eliminam; a norma $\mathcal{H}_2$ integra todo o espectro,
+inclusive a faixa acima de 8~Hz, em que os controladores transmitem mais. O LQR tem as
+menores normas, e o LQG fica próximo dele. Como o LQR é ótimo para o custo
+\eqref{eq:lqr_cost}, que pondera velocidades, compressões e força, e não para as normas
+das acelerações, a ordem entre os dois pode se inverter em um cenário específico, como
+aconteceu na lombada.
+
+% ----------------------------------------------------------------------------
+\section{Conclusão}
+
+Foram projetados e comparados dois controladores ótimos para a suspensão ativa de um
+veículo de quatro rodas, a partir de um modelo linear de sete graus de liberdade. O LQR
+com estados ideais, com pesos escolhidos pela regra de Bryson, reduziu em 41\% a
+aceleração vertical e em 61\% a aceleração de arfagem da carroceria em uma lombada e
+levou a extensão do pneu ao limite de contato com o solo, que a suspensão passiva
+ultrapassa; com ação
+integral, manteve a carroceria nivelada em uma pista inclinada, cumprindo o objetivo
+secundário. Em troca, o LQR usa mais curso da suspensão e transmite mais vibração acima
+da frequência das rodas.
+
+O LQG mostrou que um filtro de Kalman com os sensores disponíveis reconstrói bem os
+estados necessários, inclusive a rolagem absoluta, obtida da gravidade medida pelo
+acelerômetro. Com o ruído da pista como único ruído de processo, porém, o LQG ficou
+instável com apenas 2\% de erro de ganho nos atuadores, o que confirma que o LQG não
+herda a robustez do LQR. A causa é uma direção
+fracamente observável, o veículo e a pista se deslocando juntos, que já aparecia na
+análise de observabilidade. Tratar a incerteza da força dos atuadores como ruído, nas
+duas covariâncias do filtro, tornou a malha robusta a erros de $-90\%$ a $+100\%$, ao
+custo de estimativas menos precisas. O LQG final teve desempenho próximo ao do LQR na
+lombada, reduzindo as acelerações vertical e de arfagem em 44\% e 62\%, e o ruído dos
+sensores acrescentou uma pequena aceleração de rolagem.
+
+O trabalho tem limitações que indicam os próximos passos. O modelo é linear e não inclui
+a saturação e a dinâmica de segunda ordem dos atuadores nem o fato de a mola trabalhar
+apenas em compressão, descritos no enunciado; também deixa de valer quando o pneu perde
+o contato com o solo, como na suspensão passiva na lombada. A posição do centro de
+gravidade e os pontos médios das faixas de parâmetros são estimativas, e a robustez a
+erros nesses valores não foi avaliada. Considera-se o veículo em linha reta, de
+modo que a aceleração lateral nas curvas, que também aparece no acelerômetro e pode ser
+confundida com rolagem, não foi tratada. Os próximos passos são aplicar o controlador ao
+simulador completo do veículo e incorporar esses efeitos ao modelo de projeto.
+
+% ----------------------------------------------------------------------------
+% References. The classes are cited as (Aula X, p. Y) and
+% the project as (Projeto, p. Y), where Y is the page of the PDF. Each \hypertarget is
+% where the citations link to.
+\section*{Referências}
+\begingroup
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.6em}
+\everypar{\hangindent=1.5em \hangafter=1}
+
+\hypertarget{cite.acuity}{}ACUITY. \emph{AR500 Laser Triangulation Sensor}: folha de dados.
+2024. Disponível em
+\url{https://instrumentation.it/gallery/5918/ID_AR500-Datasheet-Jan-2024.pdf}.
+
+\hypertarget{cite.livro}{}ÅSTRÖM, K. J.; MURRAY, R. M. \emph{Feedback Systems: An
+Introduction for Scientists and Engineers}. 2.~ed. Princeton: Princeton University
+Press, 2020. Versão eletrônica v3.1.5, disponível em \url{https://fbsbook.org}.
+
+\hypertarget{cite.aulas}{}CORDEIRO, R. A. \emph{Introduction to Optimal and Robust
+Control}: slides das aulas 1 a 18. Disciplina ELE17123/PGEE5168, Departamento de
+Engenharia Elétrica, Universidade Federal do Espírito Santo, 2026. Citadas no texto como
+(Aula~X, p.~Y), em que Y é a página do arquivo PDF da aula X.
+
+\hypertarget{cite.projeto}{}CORDEIRO, R. A. \emph{Introduction to Optimal and Robust
+Control}: Final Project. Slides de apresentação do trabalho final, disciplina
+ELE17123/PGEE5168, Universidade Federal do Espírito Santo, 2026. Citado no texto como
+(Projeto, p.~Y), em que Y é a página do arquivo PDF.
+
+\hypertarget{cite.xsens}{}XSENS. \emph{MTi-G-710 GNSS/INS}: folha de dados. Movella, 2025.
+Disponível em \url{https://www.xsens.com/hubfs/Downloads/Leaflets/MTi-G710.pdf}.
+\par\endgroup
+
+\end{document}

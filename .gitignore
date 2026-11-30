@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# LaTeX intermediate files
+*.aux
+*.log
+*.out
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+*.toc
+
+# Arquivos temporarios
+/tmp/**
